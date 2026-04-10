@@ -1,0 +1,25 @@
+[general]
+log_level = "INFO"
+tracked_assets = ["ETH", "BTC"]
+
+[strategy.dynamic_dca]
+enabled = true
+base_size_usd = 10.0
+interval_hours = 1
+sma_period = 200
+sma_short_period = 50
+sigma_levels = [0.25, 0.5, 1.0]
+pause_sigma_threshold = 2.0
+vol_lookback_hours = 168
+
+[risk]
+max_position_pct = 0.50
+max_drawdown_pct = 0.05
+kill_switch_heartbeat_sec = 60
+kill_switch_deadline_sec = 300
+
+[fees]
+spot_maker = 0.00040
+spot_taker = 0.00070
+perp_maker = 0.00015
+perp_taker = 0.00045

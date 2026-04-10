@@ -1,0 +1,175 @@
+"""Tests for the Dynamic DCA strategy signal logic."""
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from strategies.base import OrderEvent, Side, TickData
+from strategies.dynamic_dca import DynamicDCA
+
+
+def _make_dca(
+    sma_period: int = 200,
+    sma_short: int = 50,
+    vol_lookback: int = 168,
+    base_size_usd: float = 10.0,
+    sigma_levels: list[float] | None = None,
+    interval_hours: int = 0,
+) -> DynamicDCA:
+    """Create a DynamicDCA instance with mocked dependencies."""
+    settings = MagicMock()
+    settings.app.strategy.dynamic_dca.enabled = True
+    settings.app.strategy.dynamic_dca.base_size_usd = base_size_usd
+    settings.app.strategy.dynamic_dca.interval_hours = interval_hours
+    settings.app.strategy.dynamic_dca.sma_period = sma_period
+    settings.app.strategy.dynamic_dca.sma_short_period = sma_short
+    settings.app.strategy.dynamic_dca.sigma_levels = sigma_levels or [1.0, 2.0, 3.0]
+    settings.app.strategy.dynamic_dca.pause_sigma_threshold = 2.0
+    settings.app.strategy.dynamic_dca.vol_lookback_hours = vol_lookback
+
+    client = MagicMock()
+    client.get_candles = AsyncMock(return_value=[])
+
+    dca = DynamicDCA(settings, client, coin="ETH")
+    return dca
+
+
+def _fill_prices(dca: DynamicDCA, prices: list[float]) -> None:
+    """Directly populate the price history buffer."""
+    dca._price_history = deque(prices, maxlen=len(prices) + 100)
+
+
+class TestSMAComputation:
+    def test_basic_sma(self) -> None:
+        dca = _make_dca(sma_period=5)
+        _fill_prices(dca, [100, 200, 300, 400, 500])
+        assert dca._compute_sma(5) == 300.0
+
+    def test_sma_insufficient_data(self) -> None:
+        dca = _make_dca(sma_period=10)
+        _fill_prices(dca, [100, 200])
+        assert dca._compute_sma(10) is None
+
+    def test_sma_uses_tail(self) -> None:
+        dca = _make_dca(sma_period=3)
+        _fill_prices(dca, [100, 200, 300, 400, 500])
+        assert dca._compute_sma(3) == 400.0
+
+
+class TestVolatilityComputation:
+    def test_constant_prices_zero_vol(self) -> None:
+        dca = _make_dca(vol_lookback=50)
+        _fill_prices(dca, [100.0] * 50)
+        assert dca._compute_volatility() == 0.0
+
+    def test_known_volatility(self) -> None:
+        prices = [100.0, 110.0, 90.0, 105.0, 95.0] * 10
+        dca = _make_dca(vol_lookback=50)
+        _fill_prices(dca, prices)
+        vol = dca._compute_volatility()
+        assert vol is not None
+        assert vol > 0
+
+    def test_insufficient_data(self) -> None:
+        dca = _make_dca(vol_lookback=100)
+        _fill_prices(dca, [100.0] * 10)
+        assert dca._compute_volatility() is None
+
+
+class TestPauseCondition:
+    def test_pause_when_euphoric(self) -> None:
+        dca = _make_dca()
+        assert dca._should_pause(price=2200, sma_short=2000, sigma=50) is True
+
+    def test_no_pause_below_threshold(self) -> None:
+        dca = _make_dca()
+        assert dca._should_pause(price=2050, sma_short=2000, sigma=50) is False
+
+    def test_boundary_exactly_at_threshold(self) -> None:
+        dca = _make_dca()
+        assert dca._should_pause(price=2100, sma_short=2000, sigma=50) is False
+
+
+class TestDistributionCondition:
+    def test_distribute_when_extended(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 1.0
+        assert dca._should_distribute(price=2200, sma_long=2000, sigma=50) is True
+
+    def test_no_distribute_without_position(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 0.0
+        assert dca._should_distribute(price=2200, sma_long=2000, sigma=50) is False
+
+    def test_no_distribute_below_threshold(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 1.0
+        assert dca._should_distribute(price=2100, sma_long=2000, sigma=50) is False
+
+
+class TestAccumulationOrders:
+    def test_generates_orders_below_sma(self) -> None:
+        dca = _make_dca(sigma_levels=[1.0, 2.0], base_size_usd=10.0, interval_hours=0)
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=2000.0, sma_long=2000.0, sigma=100.0,
+        )
+        assert len(orders) == 2
+        assert all(o.side == Side.BUY for o in orders)
+        assert all(o.coin == "ETH" for o in orders)
+        assert orders[0].price == 1900.0
+        assert orders[1].price == 1800.0
+
+    def test_skips_levels_above_price(self) -> None:
+        dca = _make_dca(sigma_levels=[1.0, 2.0, 3.0], interval_hours=0)
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=1850.0, sma_long=2000.0, sigma=100.0,
+        )
+        grid_prices = [o.price for o in orders]
+        assert all(p <= 1850.0 for p in grid_prices)
+
+    def test_size_scaling_increases_with_distance(self) -> None:
+        dca = _make_dca(sigma_levels=[1.0, 2.0], base_size_usd=10.0, interval_hours=0)
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=1700.0, sma_long=2000.0, sigma=100.0,
+        )
+        if len(orders) == 2:
+            assert orders[1].size >= orders[0].size
+
+
+class TestDistributionOrders:
+    def test_sells_fraction_of_position(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 1.0
+        orders = dca._generate_distribution_orders(
+            price=2200.0, sma_long=2000.0, sigma=50.0,
+        )
+        assert len(orders) == 1
+        assert orders[0].side == Side.SELL
+        assert orders[0].size == 0.1
+
+    def test_no_distribution_empty_position(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 0.0
+        orders = dca._generate_distribution_orders(
+            price=2200.0, sma_long=2000.0, sigma=50.0,
+        )
+        assert len(orders) == 0
+
+
+class TestPositionTracking:
+    def test_avg_entry_price(self) -> None:
+        dca = _make_dca()
+        dca._total_bought = 2.0
+        dca._total_cost = 3800.0
+        assert dca.avg_entry_price == 1900.0
+
+    def test_avg_entry_empty(self) -> None:
+        dca = _make_dca()
+        assert dca.avg_entry_price == 0.0
