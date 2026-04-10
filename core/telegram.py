@@ -97,14 +97,14 @@ class TelegramNotifier:
         try:
             params: dict[str, Any] = {
                 "offset": self._last_update_id + 1,
-                "timeout": 5,
+                "timeout": 0,
                 "allowed_updates": ["message"],
             }
             resp = await asyncio.to_thread(
                 _requests.get,
                 f"{self._base_url}/getUpdates",
                 params=params,
-                timeout=15,
+                timeout=10,
             )
             if resp.status_code != 200:
                 return []
@@ -264,14 +264,20 @@ class TelegramNotifier:
     # ── Command listener ───────────────────────────────────────
 
     async def _command_loop(self) -> None:
-        """Poll Telegram for incoming commands every 3 seconds."""
+        """Poll Telegram for incoming commands every 5 seconds."""
+        processed: set[int] = set()
         while True:
             try:
                 updates = await self._get_updates()
                 for update in updates:
                     uid = update.get("update_id", 0)
-                    if uid > self._last_update_id:
-                        self._last_update_id = uid
+                    self._last_update_id = max(self._last_update_id, uid)
+                    if uid in processed:
+                        continue
+                    processed.add(uid)
+                    if len(processed) > 500:
+                        processed = set(sorted(processed)[-250:])
+
                     msg = update.get("message", {})
                     chat_id = str(msg.get("chat", {}).get("id", ""))
                     if chat_id != self._chat_id:
@@ -280,7 +286,7 @@ class TelegramNotifier:
                     await self._handle_command(text)
             except Exception:
                 log.exception("command_loop_error")
-            await asyncio.sleep(3)
+            await asyncio.sleep(5)
 
     async def _handle_command(self, text: str) -> None:
         cmd = text.split()[0] if text else ""
