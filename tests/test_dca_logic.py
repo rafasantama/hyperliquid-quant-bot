@@ -19,6 +19,7 @@ def _make_dca(
     base_size_usd: float = 10.0,
     sigma_levels: list[float] | None = None,
     interval_hours: int = 0,
+    min_spread_pct: float = 0.005,
 ) -> DynamicDCA:
     """Create a DynamicDCA instance with mocked dependencies."""
     settings = MagicMock()
@@ -30,6 +31,7 @@ def _make_dca(
     settings.app.strategy.dynamic_dca.sigma_levels = sigma_levels or [1.0, 2.0, 3.0]
     settings.app.strategy.dynamic_dca.pause_sigma_threshold = 2.0
     settings.app.strategy.dynamic_dca.vol_lookback_hours = vol_lookback
+    settings.app.strategy.dynamic_dca.min_spread_pct = min_spread_pct
 
     client = MagicMock()
     client.get_candles = AsyncMock(return_value=[])
@@ -173,3 +175,70 @@ class TestPositionTracking:
     def test_avg_entry_empty(self) -> None:
         dca = _make_dca()
         assert dca.avg_entry_price == 0.0
+
+
+class TestSigmaFloor:
+    """Verify the minimum-spread floor prevents grid collapse in low volatility."""
+
+    def test_floor_activates_when_sigma_is_tiny(self) -> None:
+        dca = _make_dca(
+            sigma_levels=[0.5, 1.0, 2.0],
+            interval_hours=0,
+            min_spread_pct=0.005,
+        )
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=2000.0, sma_long=2000.0, sigma=1.0,
+        )
+        assert len(orders) > 0
+        for o in orders:
+            distance_pct = (2000.0 - o.price) / 2000.0
+            assert distance_pct >= 0.002, (
+                f"Order at {o.price} is only {distance_pct:.4%} below market"
+            )
+
+    def test_floor_does_not_interfere_with_high_vol(self) -> None:
+        dca = _make_dca(
+            sigma_levels=[1.0, 2.0],
+            interval_hours=0,
+            min_spread_pct=0.005,
+        )
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=2000.0, sma_long=2000.0, sigma=100.0,
+        )
+        assert len(orders) == 2
+        assert orders[0].price == 1900.0
+        assert orders[1].price == 1800.0
+
+    def test_effective_sigma_replaces_raw(self) -> None:
+        dca = _make_dca(
+            sigma_levels=[1.0],
+            interval_hours=0,
+            min_spread_pct=0.01,
+        )
+        dca._last_order_time = 0.0
+        orders = dca._generate_accumulation_orders(
+            price=2000.0, sma_long=2000.0, sigma=0.5,
+        )
+        assert len(orders) == 1
+        expected = 2000.0 - 1.0 * (2000.0 * 0.01)
+        assert orders[0].price <= expected
+
+
+class TestFillKey:
+    """Verify the fill dedup key function."""
+
+    def test_fill_key_format(self) -> None:
+        from main import _fill_key
+
+        fill = {"oid": 12345, "time": 1700000000000, "px": "1800.5", "sz": "0.01"}
+        key = _fill_key(fill)
+        assert key == "12345:1700000000000:1800.5:0.01"
+
+    def test_different_fills_different_keys(self) -> None:
+        from main import _fill_key
+
+        f1 = {"oid": 1, "time": 100, "px": "10", "sz": "1"}
+        f2 = {"oid": 2, "time": 100, "px": "10", "sz": "1"}
+        assert _fill_key(f1) != _fill_key(f2)

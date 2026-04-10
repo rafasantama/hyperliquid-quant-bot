@@ -189,14 +189,18 @@ class DynamicDCA(BaseStrategy):
         self, price: float, sma_long: float, sigma: float
     ) -> list[OrderEvent]:
         orders: list[OrderEvent] = []
-        vol_mult = self._vol_multiplier(sigma)
+
+        min_sigma = price * self._cfg.min_spread_pct
+        effective_sigma = max(sigma, min_sigma)
+
+        vol_mult = self._vol_multiplier(effective_sigma)
 
         for level in self._cfg.sigma_levels:
-            grid_price = sma_long - level * sigma
+            grid_price = sma_long - level * effective_sigma
             if grid_price <= 0 or grid_price > price:
                 continue
 
-            distance = (sma_long - grid_price) / sigma if sigma > 0 else 0
+            distance = (sma_long - grid_price) / effective_sigma if effective_sigma > 0 else 0
             size_usd = self._cfg.base_size_usd * math.log1p(distance) * vol_mult
             size_coins = size_usd / grid_price if grid_price > 0 else 0
 
@@ -234,7 +238,9 @@ class DynamicDCA(BaseStrategy):
                 count=len(orders),
                 price=round(price, 2),
                 sma_200=round(sma_long, 2),
-                sigma=round(sigma, 2),
+                raw_sigma=round(sigma, 2),
+                effective_sigma=round(effective_sigma, 2),
+                sigma_floored=effective_sigma > sigma,
             )
 
         return orders

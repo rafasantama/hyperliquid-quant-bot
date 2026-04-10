@@ -8,9 +8,10 @@ base_size_usd = 10.0
 interval_hours = 1
 sma_period = 200
 sma_short_period = 50
-sigma_levels = [0.25, 0.5, 1.0]
+sigma_levels = [0.5, 1.0, 2.0]
 pause_sigma_threshold = 2.0
 vol_lookback_hours = 168
+min_spread_pct = 0.005
 
 [risk]
 max_position_pct = 0.50

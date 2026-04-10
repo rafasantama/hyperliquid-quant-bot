@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import time
 from pathlib import Path
+from typing import Any
 
 from core.client import HyperliquidClient
 from core.config import Settings
@@ -92,7 +93,7 @@ async def cmd_run(settings: Settings) -> None:
     from core.telegram import TelegramNotifier
     from data.store import ParquetStore
     from risk.manager import RiskManager, RiskVerdict
-    from strategies.base import Side, TickData
+    from strategies.base import FillEvent, Side, TickData
     from strategies.dynamic_dca import DynamicDCA
 
     client = HyperliquidClient(settings)
@@ -129,6 +130,15 @@ async def cmd_run(settings: Settings) -> None:
     )
     await tg.start_all_loops()
 
+    seen_fill_keys: set[str] = set()
+    try:
+        initial_fills = await client.get_user_fills()
+        for f in initial_fills:
+            seen_fill_keys.add(_fill_key(f))
+        log.info("fill_tracker_seeded", existing=len(seen_fill_keys))
+    except Exception:
+        log.exception("fill_seed_error")
+
     tick_interval = 10.0
     total_fills = 0
 
@@ -162,6 +172,9 @@ async def cmd_run(settings: Settings) -> None:
                         if not strat.is_active:
                             continue
                         orders = await strat.on_tick(tick)
+
+                        if orders:
+                            await client.cancel_orders_for_coin(coin)
 
                         placed_orders: list[dict[str, object]] = []
                         for order in orders:
@@ -202,26 +215,17 @@ async def cmd_run(settings: Settings) -> None:
                                     "size": approved.size,
                                     "price": approved.price,
                                 })
-                                if result.status == "filled":
-                                    total_fills += 1
-                                    _record_fill(
-                                        store, approved, strat, mid,
-                                        "buy" if approved.side == Side.BUY else "sell",
-                                    )
-                                    await tg.notify_fill(
-                                        coin=approved.coin,
-                                        side="buy" if approved.side == Side.BUY else "sell",
-                                        size=approved.size,
-                                        price=approved.price,
-                                        position=strat.position_size,
-                                        avg_entry=strat.avg_entry_price,
-                                    )
 
                         if placed_orders:
                             await tg.notify_orders_placed(
                                 coin=coin, count=len(placed_orders),
                                 price=mid, orders_summary=placed_orders,
                             )
+
+                total_fills = await _poll_fills(
+                    client, strategies, store, tg, mids,
+                    seen_fill_keys, total_fills, log,
+                )
 
                 open_orders = await client.get_open_orders()
                 tg.update_state(
@@ -251,26 +255,105 @@ async def cmd_run(settings: Settings) -> None:
         log.info("bot_stopped")
 
 
+def _fill_key(f: dict[str, Any]) -> str:
+    """Unique key for deduplicating exchange fills."""
+    return f"{f.get('oid')}:{f.get('time')}:{f.get('px')}:{f.get('sz')}"
+
+
+async def _poll_fills(
+    client: HyperliquidClient,
+    strategies: list[Any],
+    store: Any,
+    tg: Any,
+    mids: dict[str, str],
+    seen: set[str],
+    total_fills: int,
+    log: Any,
+) -> int:
+    """Poll exchange for new fills, dispatch to strategies, persist & notify."""
+    from strategies.base import FillEvent, Side
+
+    try:
+        recent = await client.get_user_fills()
+        for f in recent:
+            key = _fill_key(f)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            coin = f.get("coin", "")
+            side_raw = f.get("side", "")
+            side_str = "buy" if side_raw == "B" else "sell"
+            fill_px = float(f.get("px", 0))
+            fill_sz = float(f.get("sz", 0))
+
+            fill_event = FillEvent(
+                timestamp=float(f.get("time", 0)) / 1000,
+                coin=coin,
+                side=Side.BUY if side_raw == "B" else Side.SELL,
+                price=fill_px,
+                size=fill_sz,
+                fee=float(f.get("fee", 0)),
+                oid=int(f.get("oid", 0)),
+                cloid=f.get("cloid", ""),
+            )
+
+            matched = None
+            for strat in strategies:
+                if strat.coin == coin:
+                    await strat.on_fill(fill_event)
+                    matched = strat
+                    break
+
+            total_fills += 1
+            mid = float(mids.get(coin, "0"))
+            _record_fill(
+                store, coin, side_str, fill_sz, fill_px, mid,
+                matched.name if matched else "unknown",
+                matched.avg_entry_price if matched else 0.0,
+                matched.position_size if matched else 0.0,
+            )
+            await tg.notify_fill(
+                coin=coin, side=side_str, size=fill_sz, price=fill_px,
+                position=matched.position_size if matched else 0.0,
+                avg_entry=matched.avg_entry_price if matched else None,
+            )
+            log.info(
+                "fill_detected", coin=coin, side=side_str,
+                size=fill_sz, price=fill_px,
+            )
+    except Exception:
+        log.exception("fill_polling_error")
+    return total_fills
+
+
 def _record_fill(
-    store: Any, order: Any, strat: Any, mid_price: float, side: str,
+    store: Any,
+    coin: str,
+    side: str,
+    size: float,
+    price: float,
+    mid_price: float,
+    strategy_name: str,
+    avg_entry: float,
+    position_after: float,
 ) -> None:
     """Persist a fill record to Parquet for long-term performance tracking."""
-    avg = strat.avg_entry_price
     pnl = 0.0
-    if side == "sell" and avg > 0:
-        pnl = (order.price - avg) * order.size
+    if side == "sell" and avg_entry > 0:
+        pnl = (price - avg_entry) * size
     store.append("fills", {
         "timestamp": time.time(),
-        "coin": order.coin,
+        "coin": coin,
         "side": side,
-        "size": order.size,
-        "price": order.price,
+        "size": size,
+        "price": price,
         "mid_price": mid_price,
-        "notional": order.size * order.price,
+        "notional": size * price,
         "pnl": pnl,
-        "strategy": strat.name,
-        "avg_entry": avg,
-        "position_after": strat.position_size,
+        "strategy": strategy_name,
+        "avg_entry": avg_entry,
+        "position_after": position_after,
     })
 
 

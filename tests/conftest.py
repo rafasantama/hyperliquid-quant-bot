@@ -45,6 +45,7 @@ def mock_app_config() -> AppConfig:
                 sigma_levels=[1.0, 2.0, 3.0],
                 pause_sigma_threshold=2.0,
                 vol_lookback_hours=168,
+                min_spread_pct=0.005,
             )
         ),
         risk=RiskConfig(
@@ -102,6 +103,7 @@ def mock_client(mock_settings: Settings) -> MagicMock:
     client.cancel_order = AsyncMock(return_value=True)
     client.cancel_by_cloid = AsyncMock(return_value=True)
     client.cancel_all_orders = AsyncMock(return_value=0)
+    client.cancel_orders_for_coin = AsyncMock(return_value=0)
     client.schedule_cancel = AsyncMock(return_value=True)
 
     return client

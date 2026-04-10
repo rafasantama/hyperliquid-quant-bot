@@ -317,6 +317,23 @@ class HyperliquidClient:
         log.info("cancelled_all_orders", cancelled=cancelled, total=len(orders))
         return cancelled
 
+    async def cancel_orders_for_coin(self, target_coin: str) -> int:
+        """Cancel all open orders for a specific coin. Returns count cancelled."""
+        orders = await self.get_open_orders()
+        cancelled = 0
+        for order in orders:
+            coin = order.get("coin", "")
+            oid = order.get("oid")
+            if coin == target_coin and oid is not None:
+                try:
+                    if await self.cancel_order(coin, oid):
+                        cancelled += 1
+                except Exception:
+                    log.exception("cancel_coin_failed", coin=coin, oid=oid)
+        if cancelled:
+            log.info("cancelled_coin_orders", coin=target_coin, count=cancelled)
+        return cancelled
+
     async def schedule_cancel(self, deadline_ms: int) -> bool:
         """Dead man's switch -- cancel all orders at deadline if not refreshed."""
         log.debug("schedule_cancel", deadline_ms=deadline_ms)

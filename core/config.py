@@ -85,6 +85,7 @@ class DCAStrategyConfig(BaseModel):
     sigma_levels: list[float] = [1.0, 2.0, 3.0]
     pause_sigma_threshold: float = 2.0
     vol_lookback_hours: int = 168
+    min_spread_pct: float = 0.005
 
 
 class StrategyConfig(BaseModel):
