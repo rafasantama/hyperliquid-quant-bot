@@ -136,6 +136,9 @@ async def cmd_run(settings: Settings) -> None:
         for f in initial_fills:
             seen_fill_keys.add(_fill_key(f))
         log.info("fill_tracker_seeded", existing=len(seen_fill_keys))
+
+        for strat in strategies:
+            await strat.bootstrap_position(initial_fills)
     except Exception:
         log.exception("fill_seed_error")
 

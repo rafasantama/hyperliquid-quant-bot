@@ -52,6 +52,39 @@ class DynamicDCA(BaseStrategy):
 
     # ── Lifecycle ─────────────────────────────────────────────
 
+    async def bootstrap_position(self, fills: list[dict[str, object]]) -> None:
+        """Rebuild position state from historical exchange fills.
+
+        Called at startup so the strategy knows about positions accumulated
+        in previous sessions.
+        """
+        total_bought = 0.0
+        total_sold = 0.0
+        total_cost = 0.0
+        for f in fills:
+            if f.get("coin") != self.coin:
+                continue
+            sz = float(f.get("sz", 0))
+            px = float(f.get("px", 0))
+            if f.get("side") == "B":
+                total_bought += sz
+                total_cost += sz * px
+            else:
+                total_sold += sz
+
+        net = max(0.0, total_bought - total_sold)
+        if net > 0 and total_bought > 0:
+            avg_px = total_cost / total_bought
+            self._total_bought = net
+            self._total_cost = net * avg_px
+            log.info(
+                "position_bootstrapped",
+                coin=self.coin,
+                position=round(net, 6),
+                avg_entry=round(avg_px, 2),
+                fills_processed=len([f for f in fills if f.get("coin") == self.coin]),
+            )
+
     async def initialize(self) -> None:
         """Bootstrap indicators from historical 1-hour candles."""
         log.info("dca_initializing", coin=self.coin)

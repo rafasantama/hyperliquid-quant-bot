@@ -226,6 +226,39 @@ class TestSigmaFloor:
         assert orders[0].price <= expected
 
 
+class TestBootstrapPosition:
+    """Verify strategy rebuilds position from historical fills."""
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_from_buys(self) -> None:
+        dca = _make_dca()
+        fills = [
+            {"coin": "ETH", "side": "B", "sz": "0.5", "px": "1800.0"},
+            {"coin": "ETH", "side": "B", "sz": "0.3", "px": "1900.0"},
+            {"coin": "BTC", "side": "B", "sz": "0.01", "px": "40000"},
+        ]
+        await dca.bootstrap_position(fills)
+        assert abs(dca._total_bought - 0.8) < 1e-9
+        assert dca.avg_entry_price > 0
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_net_of_sells(self) -> None:
+        dca = _make_dca()
+        fills = [
+            {"coin": "ETH", "side": "B", "sz": "1.0", "px": "2000.0"},
+            {"coin": "ETH", "side": "S", "sz": "0.3", "px": "2100.0"},
+        ]
+        await dca.bootstrap_position(fills)
+        assert abs(dca._total_bought - 0.7) < 1e-9
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_empty_fills(self) -> None:
+        dca = _make_dca()
+        await dca.bootstrap_position([])
+        assert dca._total_bought == 0.0
+        assert dca.avg_entry_price == 0.0
+
+
 class TestFillKey:
     """Verify the fill dedup key function."""
 
