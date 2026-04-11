@@ -142,6 +142,62 @@ def compute_metrics(
     )
 
 
+def compute_benchmark_buyhold(
+    fills_df: pl.DataFrame,
+    current_mids: dict[str, float],
+) -> dict[str, float]:
+    """Compute buy-and-hold return using the same cash deployed at fill times.
+
+    For each buy fill, computes what the same dollar amount would have yielded
+    if simply held to now.  Returns dict with keys: invested, bh_value,
+    bh_return_pct, dca_value, dca_return_pct, alpha_pct.
+    """
+    if fills_df.is_empty():
+        return {
+            "invested": 0, "bh_value": 0, "bh_return_pct": 0,
+            "dca_value": 0, "dca_return_pct": 0, "alpha_pct": 0,
+        }
+
+    buys = fills_df.filter(pl.col("side") == "buy")
+    if buys.is_empty():
+        return {
+            "invested": 0, "bh_value": 0, "bh_return_pct": 0,
+            "dca_value": 0, "dca_return_pct": 0, "alpha_pct": 0,
+        }
+
+    total_invested = 0.0
+    bh_coins: dict[str, float] = {}
+    dca_coins: dict[str, float] = {}
+
+    for row in buys.iter_rows(named=True):
+        coin = row.get("coin", "")
+        px = float(row.get("price", 0))
+        sz = float(row.get("size", 0))
+        notional = px * sz
+        total_invested += notional
+        bh_coins[coin] = bh_coins.get(coin, 0.0) + (notional / px if px > 0 else 0)
+        dca_coins[coin] = dca_coins.get(coin, 0.0) + sz
+
+    bh_value = sum(
+        qty * current_mids.get(coin, 0) for coin, qty in bh_coins.items()
+    )
+    dca_value = sum(
+        qty * current_mids.get(coin, 0) for coin, qty in dca_coins.items()
+    )
+
+    bh_ret = (bh_value - total_invested) / total_invested * 100 if total_invested > 0 else 0
+    dca_ret = (dca_value - total_invested) / total_invested * 100 if total_invested > 0 else 0
+
+    return {
+        "invested": round(total_invested, 2),
+        "bh_value": round(bh_value, 2),
+        "bh_return_pct": round(bh_ret, 2),
+        "dca_value": round(dca_value, 2),
+        "dca_return_pct": round(dca_ret, 2),
+        "alpha_pct": round(dca_ret - bh_ret, 2),
+    }
+
+
 def print_metrics_report(m: PerformanceMetrics) -> None:
     """Print a human-readable performance summary to stdout."""
     print("\n" + "=" * 50)

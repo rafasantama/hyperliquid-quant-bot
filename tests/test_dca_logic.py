@@ -259,6 +259,77 @@ class TestBootstrapPosition:
         assert dca.avg_entry_price == 0.0
 
 
+class TestStrategyProperties:
+    """Verify the new read-only properties on DynamicDCA."""
+
+    def test_current_sma_returns_value(self) -> None:
+        dca = _make_dca(sma_period=5)
+        _fill_prices(dca, [100, 200, 300, 400, 500])
+        assert dca.current_sma == 300.0
+
+    def test_current_sma_returns_none_insufficient(self) -> None:
+        dca = _make_dca(sma_period=200)
+        _fill_prices(dca, [100.0] * 10)
+        assert dca.current_sma is None
+
+    def test_current_sigma(self) -> None:
+        prices = [100.0, 110.0, 90.0, 105.0, 95.0] * 10
+        dca = _make_dca(vol_lookback=50)
+        _fill_prices(dca, prices)
+        assert dca.current_sigma is not None
+        assert dca.current_sigma > 0
+
+    def test_effective_sigma_floor(self) -> None:
+        dca = _make_dca(vol_lookback=50, min_spread_pct=0.01)
+        _fill_prices(dca, [2000.0] * 50)
+        assert dca.current_sigma == 0.0
+        assert dca.effective_sigma == 2000.0 * 0.01
+        assert dca.is_sigma_floored is True
+
+    def test_effective_sigma_no_floor(self) -> None:
+        prices = [100.0, 110.0, 90.0, 105.0, 95.0] * 10
+        dca = _make_dca(vol_lookback=50, min_spread_pct=0.0001)
+        _fill_prices(dca, prices)
+        assert dca.is_sigma_floored is False
+
+    def test_current_mode_accumulating(self) -> None:
+        dca = _make_dca(sma_period=5, sma_short=3, vol_lookback=50)
+        _fill_prices(dca, [100.0, 110.0, 90.0, 105.0, 95.0] * 10)
+        assert dca.current_mode in ("accumulating", "distributing", "paused (euphoria)")
+
+    def test_current_mode_warming_up(self) -> None:
+        dca = _make_dca(sma_period=200)
+        _fill_prices(dca, [100.0] * 5)
+        assert dca.current_mode == "warming up"
+
+    def test_grid_levels(self) -> None:
+        dca = _make_dca(sma_period=5, vol_lookback=50, sigma_levels=[1.0, 2.0])
+        _fill_prices(dca, [100.0, 110.0, 90.0, 105.0, 95.0] * 10)
+        levels = dca.grid_levels
+        assert len(levels) == 2
+        sma = dca.current_sma
+        assert sma is not None
+        assert all(g < sma for g in levels)
+
+    def test_next_order_eta(self) -> None:
+        dca = _make_dca(interval_hours=1)
+        dca._last_order_time = time.time()
+        assert dca.next_order_eta_sec > 0
+        assert dca.next_order_eta_sec <= 3600
+
+    def test_config_snapshot(self) -> None:
+        dca = _make_dca(sigma_levels=[0.5, 1.0])
+        snap = dca.config_snapshot
+        assert snap["sigma_levels"] == [0.5, 1.0]
+        assert "interval_hours" in snap
+        assert "base_size_usd" in snap
+
+    def test_cost_basis(self) -> None:
+        dca = _make_dca()
+        dca._total_cost = 500.0
+        assert dca.cost_basis == 500.0
+
+
 class TestFillKey:
     """Verify the fill dedup key function."""
 

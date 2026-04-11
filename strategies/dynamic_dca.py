@@ -316,3 +316,82 @@ class DynamicDCA(BaseStrategy):
     @property
     def position_size(self) -> float:
         return self._total_bought
+
+    @property
+    def cost_basis(self) -> float:
+        return self._total_cost
+
+    @property
+    def current_sma(self) -> float | None:
+        return self._compute_sma(self._cfg.sma_period)
+
+    @property
+    def current_sigma(self) -> float | None:
+        return self._compute_volatility()
+
+    @property
+    def effective_sigma(self) -> float | None:
+        sigma = self.current_sigma
+        if sigma is None:
+            return None
+        last_price = self._price_history[-1] if self._price_history else 0.0
+        if last_price <= 0:
+            return sigma
+        return max(sigma, last_price * self._cfg.min_spread_pct)
+
+    @property
+    def is_sigma_floored(self) -> bool:
+        raw = self.current_sigma
+        eff = self.effective_sigma
+        if raw is None or eff is None:
+            return False
+        return eff > raw
+
+    @property
+    def current_mode(self) -> str:
+        """Return the strategy's current operating mode as a human-readable string."""
+        if not self._price_history:
+            return "initializing"
+
+        price = self._price_history[-1]
+        sma_long = self._compute_sma(self._cfg.sma_period)
+        sma_short = self._compute_sma(self._cfg.sma_short_period)
+        sigma = self._compute_volatility()
+
+        if sma_long is None or sma_short is None or sigma is None or sigma <= 0:
+            return "warming up"
+
+        if self._should_pause(price, sma_short, sigma):
+            return "paused (euphoria)"
+        if self._should_distribute(price, sma_long, sigma):
+            return "distributing"
+        return "accumulating"
+
+    @property
+    def next_order_eta_sec(self) -> float:
+        """Seconds until the next order cycle, or 0 if due now."""
+        interval_sec = self._cfg.interval_hours * 3600
+        elapsed = time.time() - self._last_order_time
+        remaining = interval_sec - elapsed
+        return max(0.0, remaining)
+
+    @property
+    def grid_levels(self) -> list[float]:
+        """Compute the current grid price levels without placing orders."""
+        sma = self.current_sma
+        eff_sigma = self.effective_sigma
+        if sma is None or eff_sigma is None or eff_sigma <= 0:
+            return []
+        return [round(sma - level * eff_sigma, 2) for level in self._cfg.sigma_levels]
+
+    @property
+    def config_snapshot(self) -> dict[str, object]:
+        """Key configuration parameters for display."""
+        return {
+            "sigma_levels": self._cfg.sigma_levels,
+            "interval_hours": self._cfg.interval_hours,
+            "base_size_usd": self._cfg.base_size_usd,
+            "min_spread_pct": self._cfg.min_spread_pct,
+            "sma_period": self._cfg.sma_period,
+            "vol_lookback": self._cfg.vol_lookback_hours,
+        }
