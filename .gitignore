@@ -22,6 +22,9 @@ htmlcov/
 # Data (generated at runtime)
 data/parquet/
 
+# Per-run execution logs (JSONL) for analysis
+logs/
+
 # IDE
 .cursor/
 .vscode/

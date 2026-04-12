@@ -404,9 +404,18 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings(args.config)
-    setup_logging(settings.app.general.log_level)
+    log_path = setup_logging(
+        settings.app.general.log_level,
+        log_dir=Path(settings.app.general.log_runs_dir),
+        write_run_file=True,
+    )
     log = get_logger("main")
-    log.info("starting", command=args.command, environment=settings.env.environment)
+    log.info(
+        "starting",
+        command=args.command,
+        environment=settings.env.environment,
+        run_log_file=str(log_path) if log_path else None,
+    )
 
     commands = {
         "test": cmd_test,

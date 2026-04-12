@@ -98,6 +98,7 @@ class GeneralConfig(BaseModel):
     """General application settings from TOML."""
 
     log_level: str = "INFO"
+    log_runs_dir: str = "logs/runs"
     tracked_assets: list[str] = ["ETH", "BTC"]
 
 
